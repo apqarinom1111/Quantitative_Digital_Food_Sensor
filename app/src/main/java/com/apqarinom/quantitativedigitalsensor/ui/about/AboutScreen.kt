@@ -144,7 +144,7 @@ fun AboutCard(
             val teamMembers = listOf(
                 "Mazen Wael",
                 "Abdelrahim Youssef",
-                "Youssef Omar",
+                "Youssef Amr",
                 "Ahmed Mohamed"
             )
 
