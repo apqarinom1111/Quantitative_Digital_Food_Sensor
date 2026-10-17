@@ -9,7 +9,6 @@ import org.opencv.core.Core
 import org.opencv.core.CvType
 import org.opencv.core.Mat
 import org.opencv.core.MatOfPoint
-import org.opencv.core.MatOfPoint2f
 import org.opencv.core.Point
 import org.opencv.core.Scalar
 import org.opencv.core.Size
@@ -58,10 +57,15 @@ object OpenCvProcessor {
     }
 
     /**
-     * Post-Capture Freehand Object Snapping (Snap-to-Edge Segmentation):
-     * Takes the user's freehand gesture, detects object edges using Canny edge detection,
-     * fits the outer object contour, crops strictly inside the object mask, applies Gray World
-     * white balance, and extracts exact average HSV and HEX metrics.
+     * Post-Capture Freehand Object Snapping (Solid Blob / Indicator Pad Segmentation):
+     * 1. Crops ROI inside the user's drawn polygon mask on the clean raw image.
+     * 2. Converts to Grayscale, applies Gaussian Blur, Otsu Adaptive Thresholding, and
+     *    Morphological Closing (5x5 kernel) to connect and solidify internal pixel gaps inside the blob.
+     * 3. Finds contours, selects the largest contour area, and computes its Convex Hull if area >= 3%
+     *    of user drawn path area.
+     * 4. Dynamic Fallback: If no valid blob >= 3% area is found, falls back directly to the user's drawn path.
+     * 5. Extracts and masks ALL pixels within the filled blob/hull boundary, applies Gray World white balance,
+     *    and calculates exact average HSV (decimal Hue) and HEX code.
      */
     fun snapAndAnalyzeObject(
         fullBitmap: Bitmap,
@@ -94,7 +98,7 @@ object OpenCvProcessor {
                 Imgproc.cvtColor(croppedRgbMat, croppedRgbMat, Imgproc.COLOR_RGBA2RGB)
             }
 
-            // 1. Convert user's touch points to cropped local coordinates
+            // 1. User Drawing Mask in local crop coordinates
             val localPoints = touchPoints.map {
                 Point((it.x - cropLeft).toDouble(), (it.y - cropTop).toDouble())
             }
@@ -103,82 +107,99 @@ object OpenCvProcessor {
             val userDrawingMask = Mat.zeros(cropHeight, cropWidth, CvType.CV_8UC1)
             Imgproc.fillPoly(userDrawingMask, listOf(localMatOfPoint), Scalar(255.0))
 
-            // 2. Canny Edge Detection within the drawn region
+            val userDrawnArea = Imgproc.contourArea(localMatOfPoint)
+
+            // 2. Solid Blob Preprocessing (Grayscale + Gaussian Blur + Otsu Thresholding + Morphological Closing)
             val grayMat = Mat()
             Imgproc.cvtColor(croppedRgbMat, grayMat, Imgproc.COLOR_RGB2GRAY)
 
             val blurMat = Mat()
             Imgproc.GaussianBlur(grayMat, blurMat, Size(5.0, 5.0), 0.0)
 
-            val edgesMat = Mat()
-            Imgproc.Canny(blurMat, edgesMat, 40.0, 120.0)
+            val otsuMat = Mat()
+            Imgproc.threshold(blurMat, otsuMat, 0.0, 255.0, Imgproc.THRESH_BINARY_INV + Imgproc.THRESH_OTSU)
 
-            val maskedEdges = Mat()
-            Core.bitwise_and(edgesMat, userDrawingMask, maskedEdges)
+            // Morphological Closing with 5x5 kernel to solidify internal gaps
+            val morphMat = Mat()
+            val kernel = Imgproc.getStructuringElement(Imgproc.MORPH_RECT, Size(5.0, 5.0))
+            Imgproc.morphologyEx(otsuMat, morphMat, Imgproc.MORPH_CLOSE, kernel)
 
-            // 3. Find Object Edge Contours
+            // Mask thresholded region strictly within user's drawn ROI
+            val maskedBlobMat = Mat()
+            Core.bitwise_and(morphMat, userDrawingMask, maskedBlobMat)
+
+            // 3. Find Contours within user's drawn region
             val contours = ArrayList<MatOfPoint>()
             val hierarchy = Mat()
-            Imgproc.findContours(maskedEdges, contours, hierarchy, Imgproc.RETR_EXTERNAL, Imgproc.CHAIN_APPROX_SIMPLE)
+            Imgproc.findContours(maskedBlobMat, contours, hierarchy, Imgproc.RETR_EXTERNAL, Imgproc.CHAIN_APPROX_SIMPLE)
 
-            var bestContour: MatOfPoint? = null
+            var largestContour: MatOfPoint? = null
             var maxArea = 0.0
 
             for (contour in contours) {
                 val area = Imgproc.contourArea(contour)
                 if (area > maxArea) {
                     maxArea = area
-                    bestContour = contour
+                    largestContour = contour
                 }
             }
 
-            // Fallback to user drawing polygon if Canny detected no outer edge
-            val objectContour = bestContour ?: localMatOfPoint
+            // 4. Convex Hull Fitting & Dynamic Fallback Logic
+            val filledObjectMask = Mat.zeros(cropHeight, cropWidth, CvType.CV_8UC1)
+            val finalContourMat: MatOfPoint
 
-            // Smooth contour with approxPolyDP
-            val contour2f = MatOfPoint2f(*objectContour.toArray())
-            val approx2f = MatOfPoint2f()
-            val arcLength = Imgproc.arcLength(contour2f, true)
-            Imgproc.approxPolyDP(contour2f, approx2f, 0.012 * arcLength, true)
+            // Check if largest contour area >= 3% of user's drawn path area
+            if (largestContour != null && maxArea >= (0.03 * userDrawnArea)) {
+                val hullIndices = org.opencv.core.MatOfInt()
+                Imgproc.convexHull(largestContour, hullIndices)
 
-            val smoothedContour = MatOfPoint(*approx2f.toArray())
+                // Convert hull indices back to Point list
+                val contourPoints = largestContour.toArray()
+                val hullPoints = hullIndices.toArray().map { contourPoints[it] }
+                val hullMatOfPoint = MatOfPoint().apply { fromList(hullPoints) }
 
-            // Convert contour points back to full image view space
-            val snappedPointsInFullImage = smoothedContour.toArray().map {
+                // Fill full convex hull polygon on object mask
+                Imgproc.fillConvexPoly(filledObjectMask, hullMatOfPoint, Scalar(255.0))
+                finalContourMat = hullMatOfPoint
+                hullIndices.release()
+            } else {
+                // Dynamic Fallback: Use full interior area of user's drawn freehand polygon
+                userDrawingMask.copyTo(filledObjectMask)
+                finalContourMat = localMatOfPoint
+            }
+
+            // Convert final contour points back to full image coordinate space for UI overlay
+            val snappedPointsInFullImage = finalContourMat.toArray().map {
                 Offset((it.x + cropLeft).toFloat(), (it.y + cropTop).toFloat())
             }
 
-            // 4. Create Filled Object Mask
-            val objectMask = Mat.zeros(cropHeight, cropWidth, CvType.CV_8UC1)
-            Imgproc.drawContours(objectMask, listOf(smoothedContour), -1, Scalar(255.0), -1)
-
-            // 5. Apply Gray World White Balance on object pixels
+            // 5. Color Normalization & Metrics Calculation over full filled shape
             val normalizedRgbMat = applyGrayWorldWhiteBalance(croppedRgbMat)
 
-            // 6. Calculate Average RGB & HEX for object pixels
-            val meanRgb = Core.mean(normalizedRgbMat, objectMask)
+            // Mean RGB & HEX Code strictly inside filledObjectMask
+            val meanRgb = Core.mean(normalizedRgbMat, filledObjectMask)
             val avgR = meanRgb.`val`[0].coerceIn(0.0, 255.0).roundToInt()
             val avgG = meanRgb.`val`[1].coerceIn(0.0, 255.0).roundToInt()
             val avgB = meanRgb.`val`[2].coerceIn(0.0, 255.0).roundToInt()
 
             val hexCode = String.format(Locale.US, "#%02X%02X%02X", avgR, avgG, avgB)
 
-            // 7. Calculate Average HSV metrics for object pixels
+            // Decimal HSV Metrics strictly inside filledObjectMask
             val hsvMat = Mat()
             Imgproc.cvtColor(normalizedRgbMat, hsvMat, Imgproc.COLOR_RGB2HSV)
 
-            val meanHsv = Core.mean(hsvMat, objectMask)
+            val meanHsv = Core.mean(hsvMat, filledObjectMask)
             val hueDegrees = (meanHsv.`val`[0] * 2.0).coerceIn(0.0, 360.0)
             val saturationPct = (meanHsv.`val`[1] / 255.0 * 100.0).coerceIn(0.0, 100.0)
             val valuePct = (meanHsv.`val`[2] / 255.0 * 100.0).coerceIn(0.0, 100.0)
 
-            // 8. Generate Transparent Cutout Bitmap (ARGB_8888)
+            // 6. Generate Clean Transparent Cutout Bitmap (ARGB_8888)
             val rgbaCutoutMat = Mat.zeros(cropHeight, cropWidth, CvType.CV_8UC4)
             val rgbaNormalized = Mat()
             Imgproc.cvtColor(normalizedRgbMat, rgbaNormalized, Imgproc.COLOR_RGB2RGBA)
 
-            // Copy RGB pixels onto transparent background using objectMask
-            rgbaNormalized.copyTo(rgbaCutoutMat, objectMask)
+            // Copy normalized RGB pixels onto transparent background using filledObjectMask
+            rgbaNormalized.copyTo(rgbaCutoutMat, filledObjectMask)
 
             val transparentBitmap = Bitmap.createBitmap(cropWidth, cropHeight, Bitmap.Config.ARGB_8888)
             org.opencv.android.Utils.matToBitmap(rgbaCutoutMat, transparentBitmap)
@@ -189,12 +210,12 @@ object OpenCvProcessor {
             userDrawingMask.release()
             grayMat.release()
             blurMat.release()
-            edgesMat.release()
-            maskedEdges.release()
+            otsuMat.release()
+            kernel.release()
+            morphMat.release()
+            maskedBlobMat.release()
             hierarchy.release()
-            contour2f.release()
-            approx2f.release()
-            objectMask.release()
+            filledObjectMask.release()
             normalizedRgbMat.release()
             hsvMat.release()
             rgbaNormalized.release()
@@ -210,7 +231,7 @@ object OpenCvProcessor {
                 boundingRect = Rect(minX, minY, maxX, maxY)
             )
         } catch (e: Exception) {
-            Log.e(TAG, "Error in Snap-to-Edge object segmentation", e)
+            Log.e(TAG, "Error in Solid Blob Segmentation & Convex Hull fitting", e)
             null
         }
     }
