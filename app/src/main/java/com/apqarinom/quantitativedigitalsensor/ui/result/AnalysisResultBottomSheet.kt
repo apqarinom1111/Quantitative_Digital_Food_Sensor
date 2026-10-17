@@ -1,5 +1,6 @@
 package com.apqarinom.quantitativedigitalsensor.ui.result
 
+import android.graphics.Bitmap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -40,11 +41,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.apqarinom.quantitativedigitalsensor.cv.AnalysisResult
+import com.apqarinom.quantitativedigitalsensor.cv.ObjectSnapResult
+import java.util.Locale
 
-/**
- * Result Display UI Bottom Sheet.
- * Displays snapped ROI thumbnail preview, HEX color string, color badge, and exact quantitative HSV values.
- */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AnalysisResultBottomSheet(
@@ -52,6 +51,50 @@ fun AnalysisResultBottomSheet(
     onDismissRequest: () -> Unit,
     modifier: Modifier = Modifier,
     sheetState: SheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+) {
+    ResultSheetContent(
+        thumbnailBitmap = result.croppedRoiBitmap,
+        hexCode = result.hexCode,
+        hueDegrees = result.hueDegrees,
+        saturationPct = result.saturationPct,
+        valuePct = result.valuePct,
+        onDismissRequest = onDismissRequest,
+        sheetState = sheetState,
+        modifier = modifier
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ObjectSnapResultBottomSheet(
+    result: ObjectSnapResult,
+    onDismissRequest: () -> Unit,
+    modifier: Modifier = Modifier,
+    sheetState: SheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+) {
+    ResultSheetContent(
+        thumbnailBitmap = result.transparentCutoutBitmap,
+        hexCode = result.hexCode,
+        hueDegrees = result.hueDegrees,
+        saturationPct = result.saturationPct,
+        valuePct = result.valuePct,
+        onDismissRequest = onDismissRequest,
+        sheetState = sheetState,
+        modifier = modifier
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ResultSheetContent(
+    thumbnailBitmap: Bitmap,
+    hexCode: String,
+    hueDegrees: Double,
+    saturationPct: Double,
+    valuePct: Double,
+    onDismissRequest: () -> Unit,
+    sheetState: SheetState,
+    modifier: Modifier = Modifier
 ) {
     ModalBottomSheet(
         onDismissRequest = onDismissRequest,
@@ -96,24 +139,25 @@ fun AnalysisResultBottomSheet(
                 // 1. Snapped/Cropped ROI Thumbnail
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
-                        text = "Cropped ROI",
+                        text = "Object Cutout",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     Image(
-                        bitmap = result.croppedRoiBitmap.asImageBitmap(),
-                        contentDescription = "Cropped ROI Preview",
-                        contentScale = ContentScale.Crop,
+                        bitmap = thumbnailBitmap.asImageBitmap(),
+                        contentDescription = "Object Cutout Preview",
+                        contentScale = ContentScale.Fit,
                         modifier = Modifier
                             .size(72.dp)
                             .clip(RoundedCornerShape(12.dp))
+                            .background(Color.Black.copy(alpha = 0.1f))
                             .border(2.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
                     )
                 }
 
                 // 2. Extracted HEX Code & Color Indicator
-                val parsedColor = parseHexColor(result.hexCode)
+                val parsedColor = parseHexColor(hexCode)
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
                         text = "Avg Color (HEX)",
@@ -137,7 +181,7 @@ fun AnalysisResultBottomSheet(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = result.hexCode,
+                            text = hexCode,
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -165,19 +209,19 @@ fun AnalysisResultBottomSheet(
             ) {
                 HsvMetricCard(
                     title = "Hue (H)",
-                    value = String.format("%.2f°", result.hueDegrees),
+                    value = String.format(Locale.US, "%.2f°", hueDegrees),
                     modifier = Modifier.weight(1f)
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 HsvMetricCard(
                     title = "Saturation (S)",
-                    value = String.format("%.1f%%", result.saturationPct),
+                    value = String.format(Locale.US, "%.1f%%", saturationPct),
                     modifier = Modifier.weight(1f)
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 HsvMetricCard(
                     title = "Value (V)",
-                    value = String.format("%.1f%%", result.valuePct),
+                    value = String.format(Locale.US, "%.1f%%", valuePct),
                     modifier = Modifier.weight(1f)
                 )
             }
