@@ -2,6 +2,7 @@ package com.apqarinom.quantitativedigitalsensor.ui.main
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -27,6 +28,7 @@ import androidx.compose.material.icons.filled.CropSquare
 import androidx.compose.material.icons.filled.Gesture
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -46,6 +48,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -55,17 +58,19 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.apqarinom.quantitativedigitalsensor.cv.AnalysisResult
+import com.apqarinom.quantitativedigitalsensor.cv.ObjectSnapResult
 import com.apqarinom.quantitativedigitalsensor.cv.OpenCvProcessor
 import com.apqarinom.quantitativedigitalsensor.ui.about.AboutDialog
 import com.apqarinom.quantitativedigitalsensor.ui.camera.CameraPreview
 import com.apqarinom.quantitativedigitalsensor.ui.result.AnalysisResultBottomSheet
+import com.apqarinom.quantitativedigitalsensor.ui.result.ObjectSnapResultBottomSheet
 import com.apqarinom.quantitativedigitalsensor.ui.roi.RoiOverlay
 import com.apqarinom.quantitativedigitalsensor.ui.roi.SmartDrawingOverlay
 
 /**
  * MainScreen Composable: Handles camera permissions, CameraX live preview,
- * interactive ROI overlays (Standard Box vs Smart Freehand Drawing),
- * OpenCV color analysis processing, and result bottom sheet display.
+ * Post-Capture Freehand Object Snapping (Freeze Frame First Flow),
+ * OpenCV Canny edge contour segmentation, color analysis, and results display.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -107,14 +112,18 @@ fun MainScreen(
 
     // Active PreviewView & ROI State
     var activePreviewView by remember { mutableStateOf<PreviewView?>(null) }
-    var activeRoiRect by remember { mutableStateOf<Rect?>(null) }
+    var activeBoxRoiRect by remember { mutableStateOf<Rect?>(null) }
 
-    // Mode Toggle State: Standard Box ROI (false) vs Smart Freehand Drawing (true)
-    var isSmartDrawingMode by remember { mutableStateOf(false) }
+    // Primary Default Mode: Smart Freehand Object Snapping (true) vs Standard Box ROI (false)
+    var isSmartDrawingMode by remember { mutableStateOf(true) }
 
-    // Dialog & Result States
+    // Freeze Frame State
+    var frozenFrameBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var objectSnapResult by remember { mutableStateOf<ObjectSnapResult?>(null) }
+
+    // Dialog & Box Result States
     var showAboutDialog by remember { mutableStateOf(false) }
-    var analysisResult by remember { mutableStateOf<AnalysisResult?>(null) }
+    var boxAnalysisResult by remember { mutableStateOf<AnalysisResult?>(null) }
 
     Box(modifier = modifier.fillMaxSize().background(Color.Black)) {
         if (hasCameraPermission) {
@@ -130,25 +139,46 @@ fun MainScreen(
             if (isSmartDrawingMode) {
                 SmartDrawingOverlay(
                     modifier = Modifier.fillMaxSize(),
-                    onRoiBoundsChanged = { rect ->
-                        activeRoiRect = rect
+                    frozenBitmap = frozenFrameBitmap,
+                    snappedContourPoints = objectSnapResult?.snappedContourPoints,
+                    onDrawingCompleted = { points ->
+                        val bitmap = frozenFrameBitmap ?: activePreviewView?.bitmap
+                        if (bitmap != null) {
+                            val snapResult = OpenCvProcessor.snapAndAnalyzeObject(bitmap, points)
+                            if (snapResult != null) {
+                                objectSnapResult = snapResult
+                                Toast.makeText(context, "Object contour snapped!", Toast.LENGTH_SHORT).show()
+                            } else {
+                                Toast.makeText(context, "Could not detect object contour", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    },
+                    onClearDrawing = {
+                        objectSnapResult = null
                     }
                 )
             } else {
                 RoiOverlay(
                     modifier = Modifier.fillMaxSize(),
                     onRoiBoundsChanged = { rect ->
-                        activeRoiRect = rect
+                        activeBoxRoiRect = rect
                     }
                 )
             }
 
-            // 3. Top Title Banner & ROI Mode Switcher
+            // 3. Top Title Banner & Mode Switcher
             TopBarHeader(
                 isSmartDrawingMode = isSmartDrawingMode,
+                isFrameFrozen = frozenFrameBitmap != null,
                 onToggleMode = {
                     isSmartDrawingMode = !isSmartDrawingMode
-                    activeRoiRect = null
+                    frozenFrameBitmap = null
+                    objectSnapResult = null
+                    activeBoxRoiRect = null
+                },
+                onUnfreezeFrame = {
+                    frozenFrameBitmap = null
+                    objectSnapResult = null
                 },
                 modifier = Modifier
                     .align(Alignment.TopCenter)
@@ -157,21 +187,39 @@ fun MainScreen(
 
             // 4. Bottom Control Bar
             BottomControlBar(
+                isSmartDrawingMode = isSmartDrawingMode,
+                isFrameFrozen = frozenFrameBitmap != null,
+                hasSnapResult = objectSnapResult != null,
                 onCaptureClick = {
-                    val previewView = activePreviewView
-                    val bitmap = previewView?.bitmap
-                    val roi = activeRoiRect
-
-                    if (bitmap != null && roi != null) {
-                        Toast.makeText(context, "Processing frame with OpenCV...", Toast.LENGTH_SHORT).show()
-                        val result = OpenCvProcessor.processFrame(bitmap, roi)
-                        if (result != null) {
-                            analysisResult = result
+                    if (isSmartDrawingMode) {
+                        if (frozenFrameBitmap == null) {
+                            // Freeze Current Camera Frame First
+                            val bitmap = activePreviewView?.bitmap
+                            if (bitmap != null) {
+                                frozenFrameBitmap = bitmap
+                                Toast.makeText(context, "Frame frozen! Draw a loop around the smart film", Toast.LENGTH_LONG).show()
+                            } else {
+                                Toast.makeText(context, "Failed to capture camera frame", Toast.LENGTH_SHORT).show()
+                            }
+                        } else if (objectSnapResult != null) {
+                            // Result sheet opens via objectSnapResult state
                         } else {
-                            Toast.makeText(context, "Failed to analyze frame", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, "Please draw a loop around the smart film", Toast.LENGTH_SHORT).show()
                         }
                     } else {
-                        Toast.makeText(context, "Please ensure ROI region is visible", Toast.LENGTH_SHORT).show()
+                        // Standard Box ROI Capture
+                        val bitmap = activePreviewView?.bitmap
+                        val roi = activeBoxRoiRect
+                        if (bitmap != null && roi != null) {
+                            val result = OpenCvProcessor.processFrame(bitmap, roi)
+                            if (result != null) {
+                                boxAnalysisResult = result
+                            } else {
+                                Toast.makeText(context, "Failed to analyze frame", Toast.LENGTH_SHORT).show()
+                            }
+                        } else {
+                            Toast.makeText(context, "Ensure ROI box is placed over target", Toast.LENGTH_SHORT).show()
+                        }
                     }
                 },
                 onAboutClick = {
@@ -198,12 +246,23 @@ fun MainScreen(
             )
         }
 
-        // Analysis Result Bottom Sheet
-        analysisResult?.let { result ->
+        // Object Snap Result Bottom Sheet
+        objectSnapResult?.let { snapResult ->
+            ObjectSnapResultBottomSheet(
+                result = snapResult,
+                onDismissRequest = {
+                    // Reset object result so user can draw again or unfreeze
+                    objectSnapResult = null
+                }
+            )
+        }
+
+        // Standard Box Analysis Result Bottom Sheet
+        boxAnalysisResult?.let { result ->
             AnalysisResultBottomSheet(
                 result = result,
                 onDismissRequest = {
-                    analysisResult = null
+                    boxAnalysisResult = null
                 }
             )
         }
@@ -213,7 +272,9 @@ fun MainScreen(
 @Composable
 private fun TopBarHeader(
     isSmartDrawingMode: Boolean,
+    isFrameFrozen: Boolean,
     onToggleMode: () -> Unit,
+    onUnfreezeFrame: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -248,7 +309,7 @@ private fun TopBarHeader(
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        // ROI Mode Toggle Switcher
+        // ROI Mode Toggle Switcher or Unfreeze Button
         Surface(
             shape = RoundedCornerShape(20.dp),
             color = Color.Black.copy(alpha = 0.75f),
@@ -259,18 +320,46 @@ private fun TopBarHeader(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                ModeToggleChip(
-                    label = "Box ROI",
-                    icon = Icons.Default.CropSquare,
-                    isSelected = !isSmartDrawingMode,
-                    onClick = { if (isSmartDrawingMode) onToggleMode() }
-                )
-                ModeToggleChip(
-                    label = "Freehand ROI",
-                    icon = Icons.Default.Gesture,
-                    isSelected = isSmartDrawingMode,
-                    onClick = { if (!isSmartDrawingMode) onToggleMode() }
-                )
+                if (isFrameFrozen) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color(0xFFFF5252))
+                            .clickable { onUnfreezeFrame() }
+                            .padding(horizontal = 14.dp, vertical = 6.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Default.Refresh,
+                                contentDescription = "Unfreeze / Retake",
+                                tint = Color.White,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Retake Live Stream",
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.sp,
+                                    color = Color.White
+                                )
+                            )
+                        }
+                    }
+                } else {
+                    ModeToggleChip(
+                        label = "Smart Freehand ROI",
+                        icon = Icons.Default.Gesture,
+                        isSelected = isSmartDrawingMode,
+                        onClick = { if (!isSmartDrawingMode) onToggleMode() }
+                    )
+                    ModeToggleChip(
+                        label = "Box ROI",
+                        icon = Icons.Default.CropSquare,
+                        isSelected = !isSmartDrawingMode,
+                        onClick = { if (isSmartDrawingMode) onToggleMode() }
+                    )
+                }
             }
         }
     }
@@ -313,6 +402,9 @@ private fun ModeToggleChip(
 
 @Composable
 private fun BottomControlBar(
+    isSmartDrawingMode: Boolean,
+    isFrameFrozen: Boolean,
+    hasSnapResult: Boolean,
     onCaptureClick: () -> Unit,
     onAboutClick: () -> Unit,
     modifier: Modifier = Modifier
@@ -347,6 +439,14 @@ private fun BottomControlBar(
                 Text(text = "About", fontSize = 14.sp)
             }
 
+            // Dynamic Action Button Text
+            val buttonText = when {
+                !isSmartDrawingMode -> "Capture / Analyze Frame"
+                !isFrameFrozen -> "Freeze Frame / Capture"
+                hasSnapResult -> "Analyze Snapped Object"
+                else -> "Draw Around Object First"
+            }
+
             // Capture / Analyze Frame Action Button
             Button(
                 onClick = onCaptureClick,
@@ -359,12 +459,12 @@ private fun BottomControlBar(
             ) {
                 Icon(
                     imageVector = Icons.Default.CameraAlt,
-                    contentDescription = "Capture Frame",
+                    contentDescription = buttonText,
                     modifier = Modifier.size(20.dp)
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "Capture / Analyze Frame",
+                    text = buttonText,
                     fontWeight = FontWeight.Bold,
                     fontSize = 14.sp
                 )
