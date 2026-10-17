@@ -1,6 +1,8 @@
 package com.apqarinom.quantitativedigitalsensor.ui.roi
 
+import android.graphics.Bitmap
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -20,49 +22,45 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.geometry.RoundRect
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.apqarinom.quantitativedigitalsensor.cv.OpenCvProcessor
 
 /**
- * Smart Freehand Drawing ROI Overlay.
- * Allows the user to draw a freehand path over the pH film on the live camera stream.
- * Automatically snaps the rough freehand contour to a tight bounding rectangular ROI using OpenCV.
+ * Smart Freehand Drawing ROI Overlay (Post-Capture Object Snapping).
+ * Renders over live camera preview or frozen still image bitmap.
+ * Captures freehand gesture path and draws fitted object boundary contour.
  */
 @Composable
 fun SmartDrawingOverlay(
     modifier: Modifier = Modifier,
+    frozenBitmap: Bitmap? = null,
+    snappedContourPoints: List<Offset>? = null,
     strokeColor: Color = Color(0xFF00E676), // Phosphor green
-    scrimColor: Color = Color.Black.copy(alpha = 0.50f),
-    onRoiBoundsChanged: (Rect?) -> Unit = {}
+    onDrawingCompleted: (List<Offset>) -> Unit = {},
+    onClearDrawing: () -> Unit = {}
 ) {
     val pathPoints = remember { mutableStateListOf<Offset>() }
     var isDrawing by remember { mutableStateOf(false) }
-    var snappedRoiRect by remember { mutableStateOf<Rect?>(null) }
 
     Box(
         modifier = modifier
             .fillMaxSize()
-            .pointerInput(Unit) {
+            .pointerInput(frozenBitmap) {
                 detectDragGestures(
                     onDragStart = { startOffset ->
                         pathPoints.clear()
-                        snappedRoiRect = null
-                        onRoiBoundsChanged(null)
+                        onClearDrawing()
                         isDrawing = true
                         pathPoints.add(startOffset)
                     },
@@ -74,13 +72,7 @@ fun SmartDrawingOverlay(
                     onDragEnd = {
                         isDrawing = false
                         if (pathPoints.size >= 3) {
-                            val snapped = OpenCvProcessor.snapContourToRoi(
-                                drawingPoints = pathPoints.toList(),
-                                viewWidth = size.width.toFloat(),
-                                viewHeight = size.height.toFloat()
-                            )
-                            snappedRoiRect = snapped
-                            onRoiBoundsChanged(snapped)
+                            onDrawingCompleted(pathPoints.toList())
                         }
                     },
                     onDragCancel = {
@@ -89,37 +81,43 @@ fun SmartDrawingOverlay(
                 )
             }
     ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val canvasWidth = size.width
-            val canvasHeight = size.height
+        // 1. Frozen Still Frame Background (if in Freeze Frame state)
+        frozenBitmap?.let { bitmap ->
+            Image(
+                bitmap = bitmap.asImageBitmap(),
+                contentDescription = "Frozen Frame Still Image",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
 
-            // 1. Draw Scrim Mask if ROI is snapped
-            snappedRoiRect?.let { roi ->
-                val maskPath = Path().apply {
-                    fillType = PathFillType.EvenOdd
-                    addRect(Rect(0f, 0f, canvasWidth, canvasHeight))
-                    addRoundRect(
-                        RoundRect(
-                            rect = roi,
-                            cornerRadius = CornerRadius(12f, 12f)
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            // 2. Render Snapped Object Contour Boundary (from OpenCV Canny/Edge Fitting)
+            snappedContourPoints?.let { points ->
+                if (points.size > 2) {
+                    val contourPath = Path().apply {
+                        moveTo(points.first().x, points.first().y)
+                        for (i in 1 until points.size) {
+                            lineTo(points[i].x, points[i].y)
+                        }
+                        close()
+                    }
+
+                    drawPath(
+                        path = contourPath,
+                        color = strokeColor,
+                        style = Stroke(
+                            width = 5.dp.toPx(),
+                            cap = StrokeCap.Round,
+                            join = StrokeJoin.Round
                         )
                     )
                 }
-                drawPath(path = maskPath, color = scrimColor)
-
-                // Draw Snapped Bounding Box Outline
-                drawRoundRect(
-                    color = strokeColor,
-                    topLeft = Offset(roi.left, roi.top),
-                    size = Size(roi.width, roi.height),
-                    cornerRadius = CornerRadius(12f, 12f),
-                    style = Stroke(width = 4.dp.toPx())
-                )
             }
 
-            // 2. Draw Active Freehand Drawing Path
+            // 3. Render Active Freehand Drawing Path
             if (pathPoints.size > 1) {
-                val path = Path().apply {
+                val userPath = Path().apply {
                     moveTo(pathPoints.first().x, pathPoints.first().y)
                     for (i in 1 until pathPoints.size) {
                         lineTo(pathPoints[i].x, pathPoints[i].y)
@@ -127,10 +125,10 @@ fun SmartDrawingOverlay(
                 }
 
                 drawPath(
-                    path = path,
-                    color = strokeColor,
+                    path = userPath,
+                    color = strokeColor.copy(alpha = 0.85f),
                     style = Stroke(
-                        width = 5.dp.toPx(),
+                        width = 4.dp.toPx(),
                         cap = StrokeCap.Round,
                         join = StrokeJoin.Round
                     )
@@ -138,13 +136,12 @@ fun SmartDrawingOverlay(
             }
         }
 
-        // Instructional Text or Clear Button
-        if (pathPoints.isNotEmpty()) {
+        // Instructional Text / Clear Button
+        if (pathPoints.isNotEmpty() || snappedContourPoints != null) {
             Button(
                 onClick = {
                     pathPoints.clear()
-                    snappedRoiRect = null
-                    onRoiBoundsChanged(null)
+                    onClearDrawing()
                 },
                 colors = ButtonDefaults.buttonColors(
                     containerColor = Color.Black.copy(alpha = 0.70f),
@@ -156,18 +153,24 @@ fun SmartDrawingOverlay(
             ) {
                 Icon(
                     imageVector = Icons.Default.Delete,
-                    contentDescription = "Clear Drawing",
+                    contentDescription = "Clear / Redraw",
                     tint = strokeColor
                 )
                 Text(
-                    text = "Clear Drawing",
+                    text = "Clear / Redraw",
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                     modifier = Modifier.padding(start = 6.dp)
                 )
             }
         } else {
+            val textMsg = if (frozenBitmap != null) {
+                "Draw a freehand loop around the smart film on the frozen frame"
+            } else {
+                "Tap 'Freeze Frame / Capture' to pause and draw around the smart film"
+            }
+
             Text(
-                text = "Draw a freehand circle around the smart film",
+                text = textMsg,
                 color = Color.White,
                 style = MaterialTheme.typography.bodyMedium.copy(
                     fontWeight = FontWeight.SemiBold,
