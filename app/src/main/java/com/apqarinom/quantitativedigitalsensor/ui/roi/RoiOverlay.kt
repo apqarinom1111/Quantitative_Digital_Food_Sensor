@@ -1,13 +1,25 @@
 package com.apqarinom.quantitativedigitalsensor.ui.roi
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.OpenInFull
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -15,7 +27,9 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -38,40 +52,29 @@ import kotlin.math.roundToInt
 
 /**
  * Interactive Composable ROI (Region of Interest) Overlay.
- *
- * INTERACTIVE GESTURE & POSITIONING EXPLANATION:
- * -------------------------------------------------------------------------------------------------
- * 1. Interactive Gestures:
- *    Uses [detectTransformGestures] within [pointerInput] to capture pan (drag) and zoom (pinch) gestures.
- *    - Dragging translates the ROI box offset (`panOffset`) across the 2D viewport.
- *    - Pinching resizes the ROI box (`scaleFactor`) proportionally within safe boundary limits.
- *
- * 2. Boundary Clamping:
- *    The ROI box bounds are strictly clamped so the box never leaves the visible screen.
- *    The scale factor is constrained (0.4x to 1.8x base size) to prevent the ROI box
- *    from becoming too small to align or overflowing the display viewport.
- *
- * 3. Dynamic Masking & Overlay Alignment:
- *    - Scrim mask (darkened overlay with EvenOdd fill type) updates dynamically to cut out
- *      the active ROI rectangle.
- *    - Bounding borders, corner reticle brackets, center target crosshair, and instructional label
- *      dynamically scale and shift to continuously track the ROI position.
- * -------------------------------------------------------------------------------------------------
+ * Features:
+ * - 1-Finger Pan (Drag) to move ROI anywhere on screen.
+ * - Pinch-to-zoom to scale ROI proportionally.
+ * - Corner Touch Drag Handle to freely resize width and height independently by touch, changing aspect ratio.
+ * - Quick Ratio Presets Bar (1:1, 4:3, 16:9, 3:4).
  */
 @Composable
 fun RoiOverlay(
     modifier: Modifier = Modifier,
     roiWidthFraction: Float = 0.70f,
-    roiAspectRatio: Float = 1.0f, // 1:1 square by default for pH sensor film
+    roiAspectRatio: Float = 1.0f, // 1:1 square by default
     scrimColor: Color = Color.Black.copy(alpha = 0.55f),
     borderColor: Color = Color(0xFF00E676), // Vibrant indicator green
     cornerLengthDp: Dp = 24.dp,
     strokeWidthDp: Dp = 3.dp,
-    onRoiBoundsChanged: (Rect) -> Unit = {}
+    onRoiBoundsChanged: (Rect) -> Unit = {},
 ) {
     // Interactive Gestures State
     var scaleFactor by remember { mutableFloatStateOf(1.0f) }
     var panOffset by remember { mutableStateOf(Offset.Zero) }
+
+    // Interactive Aspect Ratio State
+    var currentAspectRatio by remember { mutableFloatStateOf(roiAspectRatio) }
 
     val density = LocalDensity.current
 
@@ -100,7 +103,7 @@ fun RoiOverlay(
             // Apply interactive scale within safe bounds relative to canvas size
             val minDimension = minOf(canvasWidth, canvasHeight)
             val roiWidth = (baseWidth * scaleFactor).coerceIn(120f, minDimension * 0.92f)
-            val roiHeight = roiWidth / roiAspectRatio
+            val roiHeight = (roiWidth / currentAspectRatio).coerceIn(80f, canvasHeight * 0.85f)
 
             // Calculate center point with pan offset clamped strictly within screen bounds
             val defaultCenterX = canvasWidth / 2f
@@ -177,11 +180,57 @@ fun RoiOverlay(
             )
         }
 
-        // 5. Instructional Label overlay dynamically following the ROI box top edge
+        // 5. Floating Aspect Ratio Selector Bar
+        AspectRatioSelectorBar(
+            selectedRatio = currentAspectRatio,
+            onRatioSelected = { currentAspectRatio = it },
+            borderColor = borderColor,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 88.dp)
+        )
+
+        // 6. Corner Touch Drag Handle (Bottom-Right) to resize aspect ratio directly by touch
+        if (currentRoiRect != Rect.Zero) {
+            val handleSizeDp = 40.dp
+            val handleSizePx = with(density) { handleSizeDp.toPx() }
+
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .offset {
+                        IntOffset(
+                            x = (currentRoiRect.right - handleSizePx / 2f).roundToInt(),
+                            y = (currentRoiRect.bottom - handleSizePx / 2f).roundToInt()
+                        )
+                    }
+                    .size(handleSizeDp)
+                    .clip(CircleShape)
+                    .background(borderColor)
+                    .pointerInput(Unit) {
+                        detectDragGestures { change, dragAmount ->
+                            change.consume()
+                            val currentWidth = currentRoiRect.width
+                            val currentHeight = currentRoiRect.height
+                            val newWidth = (currentWidth + dragAmount.x * 2f).coerceIn(120f, 1200f)
+                            val newHeight = (currentHeight + dragAmount.y * 2f).coerceIn(80f, 1200f)
+                            currentAspectRatio = (newWidth / newHeight).coerceIn(0.25f, 4.0f)
+                        }
+                    }
+            ) {
+                Icon(
+                    imageVector = Icons.Default.OpenInFull,
+                    contentDescription = "Resize Aspect Ratio Handle",
+                    tint = Color.Black,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+
+        // 7. Instructional Label overlay dynamically following the ROI box top edge
         if (currentRoiRect != Rect.Zero) {
             val labelPaddingPx = with(density) { 36.dp.toPx() }
-            val labelX = currentRoiRect.center.x
-            val labelY = (currentRoiRect.top - labelPaddingPx).coerceAtLeast(with(density) { 80.dp.toPx() })
+            val labelY = (currentRoiRect.top - labelPaddingPx).coerceAtLeast(with(density) { 135.dp.toPx() })
 
             Text(
                 text = "Position Smart Film (Red Cabbage) Within ROI Box",
@@ -194,13 +243,73 @@ fun RoiOverlay(
                 modifier = Modifier
                     .offset {
                         IntOffset(
-                            x = (labelX - with(density) { 150.dp.toPx() }).roundToInt(),
+                            x = (currentRoiRect.center.x - with(density) { 150.dp.toPx() }).roundToInt(),
                             y = labelY.roundToInt()
                         )
                     }
                     .widthIn(max = 300.dp)
                     .padding(horizontal = 8.dp)
             )
+        }
+    }
+}
+
+@Composable
+private fun AspectRatioSelectorBar(
+    selectedRatio: Float,
+    onRatioSelected: (Float) -> Unit,
+    borderColor: Color,
+    modifier: Modifier = Modifier
+) {
+    val presets = remember {
+        listOf(
+            "1:1" to 1.0f,
+            "4:3" to (4f / 3f),
+            "16:9" to (16f / 9f),
+            "3:4" to (3f / 4f)
+        )
+    }
+
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = Color.Black.copy(alpha = 0.70f),
+        contentColor = Color.White,
+        modifier = modifier
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Ratio:",
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White.copy(alpha = 0.7f)
+                ),
+                modifier = Modifier.padding(start = 6.dp, end = 2.dp)
+            )
+
+            presets.forEach { (label, ratio) ->
+                val isSelected = kotlin.math.abs(selectedRatio - ratio) < 0.05f
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(
+                            if (isSelected) borderColor else Color.White.copy(alpha = 0.15f)
+                        )
+                        .clickable { onRatioSelected(ratio) }
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = FontWeight.Bold,
+                            color = if (isSelected) Color.Black else Color.White
+                        )
+                    )
+                }
+            }
         }
     }
 }

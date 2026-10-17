@@ -5,7 +5,9 @@ import android.content.pm.PackageManager
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.view.PreviewView
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,12 +23,15 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.CropSquare
+import androidx.compose.material.icons.filled.Gesture
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -40,6 +45,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -47,19 +54,30 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import com.apqarinom.quantitativedigitalsensor.cv.AnalysisResult
+import com.apqarinom.quantitativedigitalsensor.cv.OpenCvProcessor
 import com.apqarinom.quantitativedigitalsensor.ui.about.AboutDialog
 import com.apqarinom.quantitativedigitalsensor.ui.camera.CameraPreview
+import com.apqarinom.quantitativedigitalsensor.ui.result.AnalysisResultBottomSheet
 import com.apqarinom.quantitativedigitalsensor.ui.roi.RoiOverlay
+import com.apqarinom.quantitativedigitalsensor.ui.roi.SmartDrawingOverlay
 
 /**
- * MainScreen Composable: Handles camera permission workflow, camera preview setup,
- * ROI overlay display, bottom action controls, and navigation to the About dialog.
+ * MainScreen Composable: Handles camera permissions, CameraX live preview,
+ * interactive ROI overlays (Standard Box vs Smart Freehand Drawing),
+ * OpenCV color analysis processing, and result bottom sheet display.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MainScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+
+    // Initialize OpenCV on launch
+    LaunchedEffect(Unit) {
+        OpenCvProcessor.initOpenCV()
+    }
 
     // State tracking camera permission status
     var hasCameraPermission by remember {
@@ -71,7 +89,7 @@ fun MainScreen(
         )
     }
 
-    // Permission launcher to request CAMERA permission at runtime
+    // Permission launcher
     val launcher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { isGranted ->
@@ -87,32 +105,74 @@ fun MainScreen(
         }
     }
 
-    // Dialog state for About screen
+    // Active PreviewView & ROI State
+    var activePreviewView by remember { mutableStateOf<PreviewView?>(null) }
+    var activeRoiRect by remember { mutableStateOf<Rect?>(null) }
+
+    // Mode Toggle State: Standard Box ROI (false) vs Smart Freehand Drawing (true)
+    var isSmartDrawingMode by remember { mutableStateOf(false) }
+
+    // Dialog & Result States
     var showAboutDialog by remember { mutableStateOf(false) }
+    var analysisResult by remember { mutableStateOf<AnalysisResult?>(null) }
 
     Box(modifier = modifier.fillMaxSize().background(Color.Black)) {
         if (hasCameraPermission) {
             // 1. Live Camera Preview filling the screen
-            CameraPreview(modifier = Modifier.fillMaxSize())
+            CameraPreview(
+                modifier = Modifier.fillMaxSize(),
+                onPreviewViewCreated = { previewView ->
+                    activePreviewView = previewView
+                }
+            )
 
-            // 2. ROI Overlay drawn on top of the camera preview
-            RoiOverlay(modifier = Modifier.fillMaxSize())
+            // 2. ROI Overlay based on active mode
+            if (isSmartDrawingMode) {
+                SmartDrawingOverlay(
+                    modifier = Modifier.fillMaxSize(),
+                    onRoiBoundsChanged = { rect ->
+                        activeRoiRect = rect
+                    }
+                )
+            } else {
+                RoiOverlay(
+                    modifier = Modifier.fillMaxSize(),
+                    onRoiBoundsChanged = { rect ->
+                        activeRoiRect = rect
+                    }
+                )
+            }
 
-            // 3. Top Title Header
-            TopHeaderBanner(
+            // 3. Top Title Banner & ROI Mode Switcher
+            TopBarHeader(
+                isSmartDrawingMode = isSmartDrawingMode,
+                onToggleMode = {
+                    isSmartDrawingMode = !isSmartDrawingMode
+                    activeRoiRect = null
+                },
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .padding(top = 40.dp)
             )
 
-            // 4. Bottom Control Bar with Capture & About buttons
+            // 4. Bottom Control Bar
             BottomControlBar(
                 onCaptureClick = {
-                    Toast.makeText(
-                        context,
-                        "Analyzing frame in ROI region...",
-                        Toast.LENGTH_SHORT
-                    ).show()
+                    val previewView = activePreviewView
+                    val bitmap = previewView?.bitmap
+                    val roi = activeRoiRect
+
+                    if (bitmap != null && roi != null) {
+                        Toast.makeText(context, "Processing frame with OpenCV...", Toast.LENGTH_SHORT).show()
+                        val result = OpenCvProcessor.processFrame(bitmap, roi)
+                        if (result != null) {
+                            analysisResult = result
+                        } else {
+                            Toast.makeText(context, "Failed to analyze frame", Toast.LENGTH_SHORT).show()
+                        }
+                    } else {
+                        Toast.makeText(context, "Please ensure ROI region is visible", Toast.LENGTH_SHORT).show()
+                    }
                 },
                 onAboutClick = {
                     showAboutDialog = true
@@ -137,32 +197,114 @@ fun MainScreen(
                 onDismissRequest = { showAboutDialog = false }
             )
         }
+
+        // Analysis Result Bottom Sheet
+        analysisResult?.let { result ->
+            AnalysisResultBottomSheet(
+                result = result,
+                onDismissRequest = {
+                    analysisResult = null
+                }
+            )
+        }
     }
 }
 
 @Composable
-private fun TopHeaderBanner(modifier: Modifier = Modifier) {
-    Surface(
-        shape = RoundedCornerShape(24.dp),
-        color = Color.Black.copy(alpha = 0.65f),
-        contentColor = Color.White,
+private fun TopBarHeader(
+    isSmartDrawingMode: Boolean,
+    onToggleMode: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
         modifier = modifier
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically
+        // App Title Banner
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = Color.Black.copy(alpha = 0.65f),
+            contentColor = Color.White
         ) {
-            Box(
-                modifier = Modifier
-                    .size(10.dp)
-                    .background(Color(0xFF00E676), CircleShape)
+            Row(
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(10.dp)
+                        .background(Color(0xFF00E676), CircleShape)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Smart pH Sensor • Team 17203",
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp
+                    )
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        // ROI Mode Toggle Switcher
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = Color.Black.copy(alpha = 0.75f),
+            contentColor = Color.White
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                ModeToggleChip(
+                    label = "Box ROI",
+                    icon = Icons.Default.CropSquare,
+                    isSelected = !isSmartDrawingMode,
+                    onClick = { if (isSmartDrawingMode) onToggleMode() }
+                )
+                ModeToggleChip(
+                    label = "Freehand ROI",
+                    icon = Icons.Default.Gesture,
+                    isSelected = isSmartDrawingMode,
+                    onClick = { if (!isSmartDrawingMode) onToggleMode() }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ModeToggleChip(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    isSelected: Boolean,
+    onClick: () -> Unit
+) {
+    val activeColor = Color(0xFF00E676)
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (isSelected) activeColor else Color.White.copy(alpha = 0.15f))
+            .clickable { onClick() }
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = if (isSelected) Color.Black else Color.White,
+                modifier = Modifier.size(16.dp)
             )
-            Spacer(modifier = Modifier.width(8.dp))
+            Spacer(modifier = Modifier.width(6.dp))
             Text(
-                text = "Smart pH Sensor • Team 17203",
-                style = MaterialTheme.typography.labelLarge.copy(
+                text = label,
+                style = MaterialTheme.typography.labelMedium.copy(
                     fontWeight = FontWeight.Bold,
-                    fontSize = 13.sp
+                    fontSize = 12.sp,
+                    color = if (isSelected) Color.Black else Color.White
                 )
             )
         }
