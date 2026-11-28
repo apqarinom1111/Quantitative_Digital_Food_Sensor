@@ -1,7 +1,9 @@
 package com.apqarinom.quantitativedigitalsensor.ui.roi
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
@@ -48,37 +50,35 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.apqarinom.quantitativedigitalsensor.ui.theme.AgyHairlineBorder
+import com.apqarinom.quantitativedigitalsensor.ui.theme.AgyParticleBlue
+import com.apqarinom.quantitativedigitalsensor.ui.theme.AgyPrimaryCta
+import com.apqarinom.quantitativedigitalsensor.ui.theme.AgyPrimaryInk
+import com.apqarinom.quantitativedigitalsensor.ui.theme.AgyPureWhite
+import com.apqarinom.quantitativedigitalsensor.ui.theme.AgySecondaryMutedGray
+import com.apqarinom.quantitativedigitalsensor.ui.theme.AgySecondaryPill
 import kotlin.math.roundToInt
 
 /**
  * Interactive Composable ROI (Region of Interest) Overlay.
- * Features:
- * - 1-Finger Pan (Drag) to move ROI anywhere on screen.
- * - Pinch-to-zoom to scale ROI proportionally.
- * - Corner Touch Drag Handle to freely resize width and height independently by touch, changing aspect ratio.
- * - Quick Ratio Presets Bar (1:1, 4:3, 16:9, 3:4).
+ * Styled with Google Antigravity crisp white floating pills & hairline borders.
  */
 @Composable
 fun RoiOverlay(
     modifier: Modifier = Modifier,
     roiWidthFraction: Float = 0.70f,
-    roiAspectRatio: Float = 1.0f, // 1:1 square by default
-    scrimColor: Color = Color.Black.copy(alpha = 0.55f),
-    borderColor: Color = Color(0xFF00E676), // Vibrant indicator green
+    roiAspectRatio: Float = 1.0f,
+    scrimColor: Color = Color.Black.copy(alpha = 0.45f),
+    borderColor: Color = AgyPrimaryInk,
     cornerLengthDp: Dp = 24.dp,
-    strokeWidthDp: Dp = 3.dp,
+    strokeWidthDp: Dp = 2.5.dp,
     onRoiBoundsChanged: (Rect) -> Unit = {},
 ) {
-    // Interactive Gestures State
     var scaleFactor by remember { mutableFloatStateOf(1.0f) }
     var panOffset by remember { mutableStateOf(Offset.Zero) }
-
-    // Interactive Aspect Ratio State
     var currentAspectRatio by remember { mutableFloatStateOf(roiAspectRatio) }
 
     val density = LocalDensity.current
-
-    // State holding computed ROI rect for label positioning & callbacks
     var currentRoiRect by remember { mutableStateOf(Rect.Zero) }
 
     Box(
@@ -86,9 +86,7 @@ fun RoiOverlay(
             .fillMaxSize()
             .pointerInput(Unit) {
                 detectTransformGestures { _, pan, zoom, _ ->
-                    // Apply zoom scale factor within safe limits (0.4f to 1.8f)
                     scaleFactor = (scaleFactor * zoom).coerceIn(0.4f, 1.8f)
-                    // Apply pan drag offset
                     panOffset += pan
                 }
             }
@@ -97,106 +95,104 @@ fun RoiOverlay(
             val canvasWidth = size.width
             val canvasHeight = size.height
 
-            // Calculate Base ROI dimensions
-            val baseWidth = canvasWidth * roiWidthFraction.coerceIn(0.2f, 0.95f)
+            val baseWidth = canvasWidth * roiWidthFraction * scaleFactor
+            val baseHeight = baseWidth / currentAspectRatio
 
-            // Apply interactive scale within safe bounds relative to canvas size
-            val minDimension = minOf(canvasWidth, canvasHeight)
-            val roiWidth = (baseWidth * scaleFactor).coerceIn(120f, minDimension * 0.92f)
-            val roiHeight = (roiWidth / currentAspectRatio).coerceIn(80f, canvasHeight * 0.85f)
+            val maxAllowedWidth = canvasWidth * 0.95f
+            val maxAllowedHeight = canvasHeight * 0.85f
 
-            // Calculate center point with pan offset clamped strictly within screen bounds
-            val defaultCenterX = canvasWidth / 2f
-            val defaultCenterY = canvasHeight / 2f
+            val clampedWidth: Float
+            val clampedHeight: Float
 
-            val targetCenterX = defaultCenterX + panOffset.x
-            val targetCenterY = defaultCenterY + panOffset.y
+            if (baseWidth > maxAllowedWidth || baseHeight > maxAllowedHeight) {
+                val scaleW = maxAllowedWidth / baseWidth
+                val scaleH = maxAllowedHeight / baseHeight
+                val limitingScale = minOf(scaleW, scaleH)
+                clampedWidth = baseWidth * limitingScale
+                clampedHeight = baseHeight * limitingScale
+            } else {
+                clampedWidth = baseWidth.coerceAtLeast(100f)
+                clampedHeight = baseHeight.coerceAtLeast(100f)
+            }
 
-            val halfWidth = roiWidth / 2f
-            val halfHeight = roiHeight / 2f
+            val maxPanX = (canvasWidth - clampedWidth) / 2f
+            val maxPanY = (canvasHeight - clampedHeight) / 2f
+            val clampedPanX = panOffset.x.coerceIn(-maxPanX, maxPanX)
+            val clampedPanY = panOffset.y.coerceIn(-maxPanY, maxPanY)
 
-            val clampedCenterX = targetCenterX.coerceIn(halfWidth, canvasWidth - halfWidth)
-            val clampedCenterY = targetCenterY.coerceIn(halfHeight, canvasHeight - halfHeight)
+            val left = (canvasWidth - clampedWidth) / 2f + clampedPanX
+            val top = (canvasHeight - clampedHeight) / 2f + clampedPanY
+            val right = left + clampedWidth
+            val bottom = top + clampedHeight
 
-            val left = clampedCenterX - halfWidth
-            val top = clampedCenterY - halfHeight
-            val right = left + roiWidth
-            val bottom = top + roiHeight
+            val computedRect = Rect(left, top, right, bottom)
+            if (currentRoiRect != computedRect) {
+                currentRoiRect = computedRect
+                onRoiBoundsChanged(computedRect)
+            }
 
-            val roiRect = Rect(left, top, right, bottom)
-            currentRoiRect = roiRect
-            onRoiBoundsChanged(roiRect)
-
-            // 1. Draw semi-transparent dark mask with dynamic hole over ROI area
-            val maskPath = Path().apply {
+            val cornerRadiusPx = with(density) { 16.dp.toPx() }
+            val path = Path().apply {
                 fillType = PathFillType.EvenOdd
-                // Outer canvas rectangle
                 addRect(Rect(0f, 0f, canvasWidth, canvasHeight))
-                // Inner ROI cutout rectangle
                 addRoundRect(
                     RoundRect(
-                        rect = roiRect,
-                        cornerRadius = CornerRadius(16f, 16f)
+                        rect = computedRect,
+                        cornerRadius = CornerRadius(cornerRadiusPx, cornerRadiusPx)
                     )
                 )
             }
-            drawPath(path = maskPath, color = scrimColor)
+            drawPath(path = path, color = scrimColor)
 
-            // 2. Draw ROI Bounding Box Outline
-            val strokeWidthPx = strokeWidthDp.toPx()
             drawRoundRect(
-                color = borderColor.copy(alpha = 0.85f),
+                color = AgyPureWhite.copy(alpha = 0.8f),
                 topLeft = Offset(left, top),
-                size = Size(roiWidth, roiHeight),
-                cornerRadius = CornerRadius(16f, 16f),
-                style = Stroke(width = strokeWidthPx)
+                size = Size(clampedWidth, clampedHeight),
+                cornerRadius = CornerRadius(cornerRadiusPx, cornerRadiusPx),
+                style = Stroke(width = strokeWidthDp.toPx())
             )
 
-            // 3. Draw Corner Reticle Brackets (dynamically scaling corner length)
-            val dynamicCornerLengthPx = (cornerLengthDp.toPx() * (roiWidth / baseWidth).coerceIn(0.7f, 1.4f))
-            val bracketColor = Color.White
+            val cornerLengthPx = with(density) { cornerLengthDp.toPx() }
+            val cornerStrokePx = with(density) { (strokeWidthDp + 1.5.dp).toPx() }
 
-            // Top-Left Corner
-            drawLine(bracketColor, Offset(left - 4f, top), Offset(left + dynamicCornerLengthPx, top), strokeWidthPx * 1.5f, StrokeCap.Round)
-            drawLine(bracketColor, Offset(left, top - 4f), Offset(left, top + dynamicCornerLengthPx), strokeWidthPx * 1.5f, StrokeCap.Round)
+            // Top-Left
+            drawLine(AgyPureWhite, Offset(left, top + cornerLengthPx), Offset(left, top), cornerStrokePx, StrokeCap.Round)
+            drawLine(AgyPureWhite, Offset(left, top), Offset(left + cornerLengthPx, top), cornerStrokePx, StrokeCap.Round)
 
-            // Top-Right Corner
-            drawLine(bracketColor, Offset(right + 4f, top), Offset(right - dynamicCornerLengthPx, top), strokeWidthPx * 1.5f, StrokeCap.Round)
-            drawLine(bracketColor, Offset(right, top - 4f), Offset(right, top - dynamicCornerLengthPx), strokeWidthPx * 1.5f, StrokeCap.Round)
+            // Top-Right
+            drawLine(AgyPureWhite, Offset(right - cornerLengthPx, top), Offset(right, top), cornerStrokePx, StrokeCap.Round)
+            drawLine(AgyPureWhite, Offset(right, top), Offset(right, top + cornerLengthPx), cornerStrokePx, StrokeCap.Round)
 
-            // Bottom-Left Corner
-            drawLine(bracketColor, Offset(left - 4f, bottom), Offset(left + dynamicCornerLengthPx, bottom), strokeWidthPx * 1.5f, StrokeCap.Round)
-            drawLine(bracketColor, Offset(left, bottom + 4f), Offset(left, bottom + dynamicCornerLengthPx), strokeWidthPx * 1.5f, StrokeCap.Round)
+            // Bottom-Left
+            drawLine(AgyPureWhite, Offset(left, bottom - cornerLengthPx), Offset(left, bottom), cornerStrokePx, StrokeCap.Round)
+            drawLine(AgyPureWhite, Offset(left, bottom), Offset(left + cornerLengthPx, bottom), cornerStrokePx, StrokeCap.Round)
 
-            // Bottom-Right Corner
-            drawLine(bracketColor, Offset(right + 4f, bottom), Offset(right - dynamicCornerLengthPx, bottom), strokeWidthPx * 1.5f, StrokeCap.Round)
-            drawLine(bracketColor, Offset(right, bottom + 4f), Offset(right, bottom - dynamicCornerLengthPx), strokeWidthPx * 1.5f, StrokeCap.Round)
-
-            // 4. Center Target Dot
-            drawCircle(
-                color = borderColor,
-                radius = 4f,
-                center = Offset(clampedCenterX, clampedCenterY)
-            )
+            // Bottom-Right
+            drawLine(AgyPureWhite, Offset(right - cornerLengthPx, bottom), Offset(right, bottom), cornerStrokePx, StrokeCap.Round)
+            drawLine(AgyPureWhite, Offset(right, bottom), Offset(right, bottom - cornerLengthPx), cornerStrokePx, StrokeCap.Round)
         }
 
-        // 5. Floating Aspect Ratio Selector Bar
+        // Ratio Selector Bar
         AspectRatioSelectorBar(
             selectedRatio = currentAspectRatio,
-            onRatioSelected = { currentAspectRatio = it },
-            borderColor = borderColor,
+            onRatioSelected = { newRatio ->
+                currentAspectRatio = newRatio
+                scaleFactor = 1.0f
+            },
             modifier = Modifier
-                .align(Alignment.TopCenter)
-                .padding(top = 88.dp)
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 100.dp)
         )
 
-        // 6. Corner Touch Drag Handle (Bottom-Right) to resize aspect ratio directly by touch
+        // Corner resize handle
         if (currentRoiRect != Rect.Zero) {
-            val handleSizeDp = 40.dp
+            val handleSizeDp = 36.dp
             val handleSizePx = with(density) { handleSizeDp.toPx() }
 
-            Box(
-                contentAlignment = Alignment.Center,
+            Surface(
+                shape = CircleShape,
+                color = AgyPureWhite,
+                border = BorderStroke(1.dp, AgyHairlineBorder),
                 modifier = Modifier
                     .offset {
                         IntOffset(
@@ -205,8 +201,6 @@ fun RoiOverlay(
                         )
                     }
                     .size(handleSizeDp)
-                    .clip(CircleShape)
-                    .background(borderColor)
                     .pointerInput(Unit) {
                         detectDragGestures { change, dragAmount ->
                             change.consume()
@@ -218,38 +212,46 @@ fun RoiOverlay(
                         }
                     }
             ) {
-                Icon(
-                    imageVector = Icons.Default.OpenInFull,
-                    contentDescription = "Resize Aspect Ratio Handle",
-                    tint = Color.Black,
-                    modifier = Modifier.size(20.dp)
-                )
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Default.OpenInFull,
+                        contentDescription = "Resize Aspect Ratio Handle",
+                        tint = AgyPrimaryInk,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
             }
         }
 
-        // 7. Instructional Label overlay dynamically following the ROI box top edge
+        // Instructional Label
         if (currentRoiRect != Rect.Zero) {
-            val labelPaddingPx = with(density) { 36.dp.toPx() }
-            val labelY = (currentRoiRect.top - labelPaddingPx).coerceAtLeast(with(density) { 135.dp.toPx() })
+            val labelPaddingPx = with(density) { 38.dp.toPx() }
+            val labelY = (currentRoiRect.top - labelPaddingPx).coerceAtLeast(with(density) { 120.dp.toPx() })
 
-            Text(
-                text = "Position Smart Film (Red Cabbage) Within ROI Box",
-                color = Color.White,
-                style = MaterialTheme.typography.bodyMedium.copy(
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 13.sp
-                ),
-                textAlign = TextAlign.Center,
+            Surface(
+                shape = CircleShape,
+                color = AgyPureWhite.copy(alpha = 0.95f),
+                border = BorderStroke(1.dp, AgyHairlineBorder),
                 modifier = Modifier
                     .offset {
                         IntOffset(
-                            x = (currentRoiRect.center.x - with(density) { 150.dp.toPx() }).roundToInt(),
+                            x = (currentRoiRect.center.x - with(density) { 140.dp.toPx() }).roundToInt(),
                             y = labelY.roundToInt()
                         )
                     }
-                    .widthIn(max = 300.dp)
-                    .padding(horizontal = 8.dp)
-            )
+                    .widthIn(max = 280.dp)
+            ) {
+                Text(
+                    text = "Position Smart Film Inside ROI Box",
+                    color = AgyPrimaryInk,
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 12.sp
+                    ),
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                )
+            }
         }
     }
 }
@@ -258,7 +260,6 @@ fun RoiOverlay(
 private fun AspectRatioSelectorBar(
     selectedRatio: Float,
     onRatioSelected: (Float) -> Unit,
-    borderColor: Color,
     modifier: Modifier = Modifier
 ) {
     val presets = remember {
@@ -271,9 +272,9 @@ private fun AspectRatioSelectorBar(
     }
 
     Surface(
-        shape = RoundedCornerShape(20.dp),
-        color = Color.Black.copy(alpha = 0.70f),
-        contentColor = Color.White,
+        shape = CircleShape,
+        color = AgyPureWhite.copy(alpha = 0.95f),
+        border = BorderStroke(1.dp, AgyHairlineBorder),
         modifier = modifier
     ) {
         Row(
@@ -284,8 +285,8 @@ private fun AspectRatioSelectorBar(
             Text(
                 text = "Ratio:",
                 style = MaterialTheme.typography.labelMedium.copy(
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White.copy(alpha = 0.7f)
+                    fontWeight = FontWeight.SemiBold,
+                    color = AgySecondaryMutedGray
                 ),
                 modifier = Modifier.padding(start = 6.dp, end = 2.dp)
             )
@@ -294,18 +295,17 @@ private fun AspectRatioSelectorBar(
                 val isSelected = kotlin.math.abs(selectedRatio - ratio) < 0.05f
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(
-                            if (isSelected) borderColor else Color.White.copy(alpha = 0.15f)
-                        )
+                        .clip(CircleShape)
+                        .background(if (isSelected) AgyPrimaryCta else AgySecondaryPill)
+                        .border(1.dp, if (isSelected) AgyPrimaryCta else AgyHairlineBorder, CircleShape)
                         .clickable { onRatioSelected(ratio) }
-                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                        .padding(horizontal = 10.dp, vertical = 5.dp)
                 ) {
                     Text(
                         text = label,
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            fontWeight = FontWeight.Bold,
-                            color = if (isSelected) Color.Black else Color.White
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (isSelected) AgyPureWhite else AgyPrimaryInk
                         )
                     )
                 }

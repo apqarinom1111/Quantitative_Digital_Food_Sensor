@@ -1,3 +1,6 @@
 <resources>
     <string name="app_name">Quantitative Digital Sensor</string>
+    <string name="model_validation_mae">±0.0443 pH</string>
+    <string name="model_r2_score">0.99937</string>
+    <string name="model_pipeline">10-Model 20D Spectrophotometric TFLite Ensemble + Bradford D65 Adaptation (Linear White Ref = 0.450346, 9-Subpatch Median)</string>
 </resources>

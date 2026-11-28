@@ -31,6 +31,9 @@ android {
     buildFeatures {
         compose = true
     }
+    androidResources {
+        noCompress += "tflite"
+    }
 }
 
 dependencies {
@@ -52,6 +55,10 @@ dependencies {
 
     // OpenCV Android dependency
     implementation(libs.opencv)
+
+    // TensorFlow Lite dependency
+    implementation(libs.tensorflow.lite)
+    testImplementation(libs.tensorflow.lite)
     testImplementation(libs.junit)
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)
